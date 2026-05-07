@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pyo
+node_modules/
+docs/node_modules/
+docs/package-lock.json
+*.docx
+.env

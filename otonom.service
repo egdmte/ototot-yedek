@@ -1,0 +1,42 @@
+# =============================================================================
+# otonom.service — Raspberry Pi açılışta otomatik başlatma servisi
+#
+# Kurulum:
+#   sudo cp otonom.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable otonom.service
+#
+# Kontrol:
+#   sudo systemctl start otonom        # elle başlat
+#   sudo systemctl stop otonom         # durdur
+#   sudo systemctl restart otonom      # yeniden başlat
+#   sudo systemctl status otonom       # durum kontrolü
+#   journalctl -u otonom -f            # canlı log takibi
+#
+# Devre dışı bırak:
+#   sudo systemctl disable otonom
+# =============================================================================
+
+[Unit]
+Description=Otonom Arac Serit Takip Sistemi
+After=multi-user.target
+
+[Service]
+Type=simple
+User=oto
+WorkingDirectory=/home/oto/Downloads/ototot-yedek-master
+ExecStart=/usr/bin/python3 /home/oto/Downloads/ototot-yedek-master/main.py
+Restart=on-failure
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+# Kamera ve GPIO erişimi için gerekli
+SupplementaryGroups=video gpio i2c
+
+# Çevre değişkenleri
+Environment=PYTHONUNBUFFERED=1
+Environment=DISPLAY=:0
+
+[Install]
+WantedBy=multi-user.target

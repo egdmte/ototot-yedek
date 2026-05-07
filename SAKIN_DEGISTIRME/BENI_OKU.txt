@@ -1,0 +1,166 @@
+================================================================
+  !! SAKIN DEGISTIRME — DO NOT MODIFY THESE FILES !!
+================================================================
+  Yedek Tarihi : 2026-05-04
+  Durum        : ÇALIŞIYOR — Araç bu kodlarla düz gidiyor,
+                 temel şerit takibi ve tüm senaryolar aktif.
+  Geri Yükleme : Ana dizinde çalıştır →  copy SAKIN_DEGISTIRME\*.py .
+================================================================
+
+
+── PROJE GENEL BAKIŞ ──────────────────────────────────────────
+
+Platform   : Raspberry Pi + picamera2  (geliştirme modunda OpenCV VideoCapture)
+Yarışma    : MEB 2026 Otonom Araç Yarışması
+Görev      : Beyaz çift şerit üzerinde otonom şerit takibi +
+             yaya geçidi, hemzemin geçit, tümsek, sollama,
+             park senaryolarını sırayla yönetmek.
+Çalıştırma : python main.py
+Başlatma   : Terminal'e "GG" veya "EZ" yaz, ya da SPACE'e bas.
+Durdurma   : Q tuşu veya Ctrl+C
+
+
+── VERİ AKIŞI MİMARİSİ ────────────────────────────────────────
+
+  picamera2 (800×680 BGR)
+        │
+        ▼
+  LaneDetector.detect(frame)          [lane.py]
+  ├─ ROI kırpma  (üst %45 atılır)
+  ├─ Perspektif dönüşümü → kuş bakışı
+  ├─ CLAHE kontrast normalizasyonu
+  ├─ Adaptif HSV maskeleme            ← V_mean parlaklığa göre profil seçer
+  ├─ Sütun histogramı → sol/sağ tepe
+  └─ Ağırlıklı hata hesabı            ← FAR %60, NEAR %40
+        │
+        │  error (piksel, float)
+        ▼
+  PDController.compute(error)         [controller.py]
+  ├─ P terimi   : KP × error
+  ├─ D terimi   : KD × (Δerror/Δt)  — DERIV_CAP ile kırpılır
+  ├─ I terimi   : KI × Σerror       — INTEGRAL_MAX ile kırpılır
+  ├─ Dinamik kazanç: |error|>30 ise KP×1.3, KD×1.2
+  ├─ Hız: BASE_SPEED − K_SPEED×|error|  (MIN_SPEED ile sınırlandırılır)
+  └─ (left_pwm, right_pwm) döner
+        │
+        ▼
+  MotorDriver.set_speeds(l, r)        [motor.py]
+  └─ LEFT/RIGHT_TRIM_LOW/HIGH ile mekanik dengesizlik telafisi
+        │
+        ▼
+  Motorlar (PWM)
+
+
+── DOSYA AÇIKLAMALARI ─────────────────────────────────────────
+
+main.py  [24 KB]
+  Ana giriş noktası ve durum makinesi.
+  Durumlar: IDLE → DRIVE → APPROACH_* → WAIT_* → RESUME
+  Tetikleme sırası (events.py sinyalleri):
+    yeşil ışık → sürüş başlar
+    crosswalk  → APPROACH_CROSSWALK → dur 5 s → devam
+    hemzemin   → APPROACH_HEMZEMIN  → dur 5 s → devam
+    tümsek     → SPEED_BUMP_SLOW    → yavaş 1.5 s → devam
+    turuncu    → OVERTAKING dizisi  → sollama 4 aşama → devam
+    park bölge → PARKING dizisi     → merkeze hizala → dur
+  DEĞİŞTİRME: Durum geçiş mantığını bozabilir.
+
+controller.py  [7.6 KB]
+  PDController sınıfı.
+  Girdi  : piksel hatası (float, negatif=sola, pozitif=sağa)
+  Çıktı  : (left_pwm, right_pwm) tuple, 0–100 arası
+  Kritik sabitler (config.py'den):
+    KP=0.30, KD=0.45, KI=0.04
+    DERIV_CAP=150, INTEGRAL_MAX=50
+    BASE_SPEED=62, MIN_SPEED=25, K_SPEED=0.45
+  DEĞİŞTİRME: Yalnızca config.py değerlerini değiştir,
+               sınıf mantığına dokunma.
+
+lane.py  [11.5 KB]
+  LaneDetector sınıfı.
+  Adaptif HSV profili: V_mean<100→DARK, 100-200→NORMAL, >200→BRIGHT
+  Şerit hafızası: son 25 kareye kadar önceki konumu kullanır.
+  Hata işareti: hata>0 = araç şerit merkezinin sağında = sola dön.
+  ÖNEMLİ: lane.py içindeki hata işareti controller.py ile
+           TERS'tir — bu intentional, değiştirme.
+  DEĞİŞTİRME: HSV eşiklerini sadece config.py'den değiştir.
+
+config.py  [14.5 KB]
+  Tüm ayarlanabilir parametreler.
+  Güvenle değiştirilebilecek parametreler:
+    KP, KD, KI, DERIV_CAP              — PID ayarı
+    WHITE_HSV_LOW/HIGH_DARK/NORMAL/BRIGHT — Işık koşuluna göre
+    CLAHE_CLIP_LIMIT                   — Kontrast (1.0–5.0)
+    MIN_LANE_SIGNAL                    — Şerit hassasiyeti
+    BASE_SPEED, MIN_SPEED, K_SPEED     — Hız profili
+    LEFT/RIGHT_TRIM_LOW/HIGH           — Motor dengesi
+    CROSSWALK_WAIT_SEC (≥5.0 — KURAL!) — Bekleme süresi
+    HEMZEMIN_WAIT_SEC  (≥5.0 — KURAL!) — Bekleme süresi
+  DOKUNMA: PERSP_SRC, WIDTH, HEIGHT    — Kalibrasyon koordinatları
+
+motor.py  [5 KB]
+  MotorDriver sınıfı. GPIO PWM çıkışı.
+  Pi olmadan mock modda çalışır (geliştirme).
+  DEĞİŞTİRME: Motor pinlerini veya PWM frekansını değiştirme.
+
+events.py  [18.4 KB]
+  EventDetector sınıfı. Kameradan olay tespiti.
+  Tespit edilen olaylar ve nasıl:
+    green_light  : Üst ROI'da yeşil HSV blob
+    crosswalk    : Yatay beyaz-koyu şerit deseni (Hough hatları)
+    hemzemin     : Çapraz X deseni (Hough hatları)
+    speed_bump   : Yatay kenar yoğunluğu
+    orange_car   : Turuncu HSV blob (sollama tetikleyici)
+    parking      : Kırmızı HSV blob (alt kısım)
+  Tüm tespitler EVENT_DEBOUNCE_FRAMES=6 kare debounce uygulanır.
+
+logger.py  [3.7 KB]
+  ErrorLogger sınıfı. CSV + terminal loglama.
+  Hata istatistikleri, durum geçişleri kaydeder.
+
+calibrate.py  [4.3 KB]
+  Perspektif dönüşüm noktalarını ayarlamak için interaktif araç.
+  PERSP_SRC değerini üretir → config.py'ye yapıştırılır.
+  Yarış günü pistte MUTLAKA çalıştırılmalı.
+
+camera.py  [2.6 KB]
+  Kamera test aracı. V_mean değerini gösterir.
+  Hangi HSV profilinin seçileceğini belirlemek için kullanılır.
+
+
+── KRİTİK PARAMETRE ÖZETİ ─────────────────────────────────────
+
+  Parametre            Mevcut   Güvenli  Açıklama
+  ─────────────────── ──────── ──────── ──────────────────────
+  KP                   0.30     0.20     Anlık hata tepkisi
+  KD                   0.45     0.25     Sallanım önleme
+  KI                   0.04     0.02     Kalıcı sapma giderme
+  DERIV_CAP            150      60       Gürültü filtresi
+  BASE_SPEED           62       45       Seyir hızı (%)
+  MIN_SPEED            25       20       Min motor PWM (%)
+  ASSUMED_LANE_WIDTH   300      —        Tek şerit varsayım (px)
+  LANE_MEMORY_FRAMES   25       15       Şerit hafızası (kare)
+  CLAHE_CLIP_LIMIT     2.5      2.0      Kontrast normalizasyon
+
+
+── BİLİNEN DAVRANIŞLAR ────────────────────────────────────────
+
+  1. Düz yolda hafif sallanım normaldir; V_mean<80 ise DARK profili
+     devreye girer, CLAHE artırılabilir.
+  2. Aynı yerde tekrar eden sapma: fiziksel pist kaynağı olabilir
+     (yansıma, gölge). CLAHE_CLIP_LIMIT artır.
+  3. Hata işareti: lane.py'de hesaplanan hata ile controller.py'nin
+     beklediği işaret kasıtlı olarak ters. Bu bir bug değil.
+  4. Picamera2 yoksa OpenCV VideoCapture (webcam/video) kullanılır —
+     geliştirme modunda çalışır.
+
+
+── GERİ YÜKLEME ───────────────────────────────────────────────
+
+  Windows PowerShell (ana dizinde):
+    Copy-Item SAKIN_DEGISTIRME\*.py . -Force
+
+  Linux/Mac (ana dizinde):
+    cp SAKIN_DEGISTIRME/*.py .
+
+================================================================
